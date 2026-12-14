@@ -97,6 +97,12 @@ input files and the scripts that run the simulations (see also
 **Anomaly benchmark.** **(a)** True velocity model with the source (star) and the receivers (triangles). **(b)** Homogeneous initial model. **(c)** Velocity model of the quantum-hybrid FBPINN after 70,000 iterations. **(d)** L1 velocity error against the iteration for three seeds of the classical FBPINN (blue), of the quantum-hybrid FBPINN (red) and of a classical FBPINN of the same size (black), and for 15 classical hyperparameter variants (gray).
 
 <p align="center">
+<img src="results/anomaly/plots/metrics_losses.png" width="420">
+</p>
+
+**Training loss on the anomaly benchmark.** Total loss and its weighted terms for **(a)** the classical FBPINN (500,000 iterations) and **(b)** the quantum-hybrid FBPINN (70,000 iterations), against the iteration on logarithmic axes.
+
+<p align="center">
 <img src="results/checkerboard/plots/true_and_inverted.png" width="420">
 </p>
 
