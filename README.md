@@ -91,10 +91,22 @@ input files and the scripts that run the simulations (see also
 ## Results
 
 <p align="center">
-<img src="results/anomaly/plots/l1_and_velocity.png" width="600">
+<img src="results/anomaly/plots/l1_and_velocity.png" width="420">
 </p>
 
-**(a)** True velocity model with ellipsoidal anomaly. **(b)** Initial (homogeneous) guess. **(c)** Inverted velocity from the classical FBPINN baseline. **(d)** L1 velocity error convergence across hyperparameter variants and the quantum-hybrid model.
+**Anomaly benchmark.** **(a)** True velocity model with the source (star) and the receivers (triangles). **(b)** Homogeneous initial model. **(c)** Velocity model of the quantum-hybrid FBPINN after 70,000 iterations. **(d)** L1 velocity error against the iteration for three seeds of the classical FBPINN (blue), of the quantum-hybrid FBPINN (red) and of a classical FBPINN of the same size (black), and for 15 classical hyperparameter variants (gray).
+
+<p align="center">
+<img src="results/checkerboard/plots/true_and_inverted.png" width="420">
+</p>
+
+**Checkerboard benchmark.** **(a)** True velocity model. **(b)** Homogeneous initial model. **(c)** Classical FBPINN and **(d)** quantum-hybrid FBPINN after 500,000 iterations; *R* is the recovered share of the pattern amplitude.
+
+<p align="center">
+<img src="results/checkerboard/plots/three_sources.png" width="420">
+</p>
+
+**Checkerboard benchmark with three sources used in sequence.** **(a)** True velocity model with the three sources. **(b)** Quantum-hybrid FBPINN after 500,000 iterations per source. **(c)** L1 velocity error (solid line) and recovered share *R* (dashed line) against the number of iterations per source.
 
 ## Repository layout
 
