@@ -1,0 +1,237 @@
+#-----------------------------------------------------------
+#
+# Checkerboard: Acoustic FWI with 3x3 checkerboard anomaly
+#
+#-----------------------------------------------------------
+
+# title of job
+title                           = Checkerboard Acoustic FWI
+
+# forward simulation
+SIMULATION_TYPE                 = 1
+NOISE_TOMOGRAPHY                = 0
+SAVE_FORWARD                    = .false.
+
+# single process
+NPROC                           = 1
+
+# time stepping: 15000 steps at dt=5e-5 s (0.75 s total)
+NSTEP                           = 15000
+DT                              = 5.0d-5
+
+# Newmark time stepping
+time_stepping_scheme            = 1
+
+# P-SV (needed for displacement output even in acoustic)
+P_SV                            = .true.
+
+# 2D Cartesian
+AXISYM                          = .false.
+
+#-----------------------------------------------------------
+# Mesh
+#-----------------------------------------------------------
+
+PARTITIONING_TYPE               = 3
+NGNOD                           = 9
+setup_with_binary_database      = 0
+
+# Use default model with tomo material (reads from TOMOGRAPHY_FILE)
+MODEL                           = default
+SAVE_MODEL                      = default
+
+# Tomography file path
+TOMOGRAPHY_FILE                 = DATA/tomo_checkerboard.dat
+
+#-----------------------------------------------------------
+# Attenuation (disabled)
+#-----------------------------------------------------------
+
+ATTENUATION_VISCOELASTIC        = .false.
+ATTENUATION_VISCOACOUSTIC       = .false.
+N_SLS                           = 3
+ATTENUATION_f0_REFERENCE        = 5.196
+READ_VELOCITIES_AT_f0           = .false.
+USE_SOLVOPT                     = .false.
+ATTENUATION_PORO_FLUID_PART     = .false.
+Q0_poroelastic                  = 1
+freq0_poroelastic               = 10
+ATTENUATION_PERMITTIVITY        = .false.
+ATTENUATION_CONDUCTIVITY        = .false.
+f0_electromagnetic              = 1.d9
+UNDO_ATTENUATION_AND_OR_PML     = .false.
+NT_DUMP_ATTENUATION             = 500
+NO_BACKWARD_RECONSTRUCTION      = .false.
+
+#-----------------------------------------------------------
+# Sources
+#-----------------------------------------------------------
+
+NSOURCES                        = 1
+force_normal_to_surface         = .false.
+initialfield                    = .false.
+add_Bielak_conditions_bottom    = .false.
+add_Bielak_conditions_right     = .false.
+add_Bielak_conditions_top       = .false.
+add_Bielak_conditions_left      = .false.
+ACOUSTIC_FORCING                = .false.
+noise_source_time_function_type = 4
+write_moving_sources_database   = .false.
+
+#-----------------------------------------------------------
+# Receivers
+#-----------------------------------------------------------
+
+# displacement seismograms
+seismotype                      = 1
+
+# output seismograms at end of simulation
+NTSTEP_BETWEEN_OUTPUT_SEISMOS   = 15000
+
+# no downsampling — output every timestep
+NTSTEP_BETWEEN_OUTPUT_SAMPLE    = 1
+
+USE_TRICK_FOR_BETTER_PRESSURE   = .false.
+USER_T0                         = 0.0d0
+
+# seismogram formats
+save_ASCII_seismograms          = .true.
+save_binary_seismograms_single  = .false.
+save_binary_seismograms_double  = .false.
+SU_FORMAT                       = .false.
+
+# use STATIONS file
+use_existing_STATIONS           = .true.
+
+# not used when use_existing_STATIONS = .true.
+nreceiversets                   = 1
+anglerec                        = 0.d0
+rec_normal_to_surface           = .false.
+nrec                            = 1
+xdeb                            = 1300.
+zdeb                            = 250.
+xfin                            = 1300.
+zfin                            = 250.
+record_at_surface_same_vertical = .false.
+
+#-----------------------------------------------------------
+# Adjoint kernels (unused)
+#-----------------------------------------------------------
+
+save_ASCII_kernels              = .true.
+NTSTEP_BETWEEN_COMPUTE_KERNELS = 1
+APPROXIMATE_HESS_KL             = .false.
+
+#-----------------------------------------------------------
+# Boundary conditions: PML on left/right/bottom, free surface on top
+#-----------------------------------------------------------
+
+PML_BOUNDARY_CONDITIONS         = .true.
+NELEM_PML_THICKNESS             = 10
+ROTATE_PML_ACTIVATE             = .false.
+ROTATE_PML_ANGLE                = 0.
+K_MIN_PML                       = 1.0d0
+K_MAX_PML                       = 1.0d0
+damping_change_factor_acoustic  = 0.5d0
+damping_change_factor_elastic   = 1.0d0
+PML_PARAMETER_ADJUSTMENT        = .false.
+
+STACEY_ABSORBING_CONDITIONS     = .false.
+
+ADD_PERIODIC_CONDITIONS         = .false.
+PERIODIC_HORIZ_DIST             = 4000.d0
+
+#-----------------------------------------------------------
+# Internal mesher: 1500m x 500m, 100x100 elements
+#-----------------------------------------------------------
+
+read_external_mesh              = .false.
+
+# not used (internal mesh)
+mesh_file                       = dummy
+nodes_coords_file               = dummy
+materials_file                  = dummy
+nummaterial_velocity_file       = dummy
+free_surface_file               = dummy
+axial_elements_file             = dummy
+absorbing_surface_file          = dummy
+acoustic_forcing_surface_file   = dummy
+absorbing_cpml_file             = dummy
+tangential_detection_curve_file = dummy
+
+# Material: acoustic with tomo velocity model
+nbmodels                        = 1
+1 -1 0 0 0 0 0 0 0 0 0 0 0 0 0
+
+# Interfaces file
+interfacesfile                  = interfaces_flat.dat
+
+# Horizontal mesh
+xmin                            = 0.d0
+xmax                            = 1500.d0
+nx                              = 100
+
+# Absorbing boundaries
+absorbbottom                    = .true.
+absorbright                     = .true.
+absorbtop                       = .false.
+absorbleft                      = .true.
+
+# Single region covering entire mesh, material 1 (tomo)
+nbregions                       = 1
+1 100 1 100 1
+
+#-----------------------------------------------------------
+# Display
+#-----------------------------------------------------------
+
+NTSTEP_BETWEEN_OUTPUT_INFO      = 500
+
+output_grid_Gnuplot             = .false.
+output_grid_ASCII               = .false.
+OUTPUT_ENERGY                   = .false.
+NTSTEP_BETWEEN_OUTPUT_ENERGY    = 10
+COMPUTE_INTEGRATED_ENERGY_FIELD = .false.
+
+#-----------------------------------------------------------
+# Snapshots / wavefield dumps
+#-----------------------------------------------------------
+
+# Output every 100 timesteps (to capture steps 2000, 2300, 5000)
+NTSTEP_BETWEEN_OUTPUT_IMAGES    = 100
+
+# No JPEG/PS images
+cutsnaps                        = 1.
+output_color_image              = .false.
+imagetype_JPEG                  = 2
+factor_subsample_image          = 1.0d0
+USE_CONSTANT_MAX_AMPLITUDE      = .false.
+CONSTANT_MAX_AMPLITUDE_TO_USE   = 1.17d4
+POWER_DISPLAY_COLOR             = 0.30d0
+DRAW_SOURCES_AND_RECEIVERS      = .true.
+DRAW_WATER_IN_BLUE              = .true.
+USE_SNAPSHOT_NUMBER_IN_FILENAME = .false.
+
+output_postscript_snapshot      = .false.
+imagetype_postscript            = 1
+meshvect                        = .true.
+modelvect                       = .false.
+boundvect                       = .true.
+interpol                        = .true.
+pointsdisp                      = 6
+subsamp_postscript              = 1
+sizemax_arrows                  = 1.d0
+US_LETTER                       = .false.
+
+# Wavefield dumps (ASCII displacement)
+output_wavefield_dumps          = .true.
+imagetype_wavefield_dumps       = 1
+use_binary_for_wavefield_dumps  = .false.
+
+#-----------------------------------------------------------
+
+NUMBER_OF_SIMULTANEOUS_RUNS     = 1
+BROADCAST_SAME_MESH_AND_MODEL   = .true.
+
+# GPU mode (set to .true. if using GPU build)
+GPU_MODE                        = .false.

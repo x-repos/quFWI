@@ -28,8 +28,18 @@ results/pennylane/plots/*
 !results/pennylane/plots/pqc_gradient_agreement.pdf
 data/checkerboard_10s/
 
-# Checkerboard experiment scripts (working files, not tracked)
-scripts/checkerboard/
+# Checkerboard benchmark: the training scripts, the run wrapper, the SPECFEM inputs and the
+# data of the runs in the paper are tracked. Working files and tests that are not part of
+# the paper stay local.
+scripts/checkerboard/controls/
+scripts/checkerboard/torchem_forward.py
+scripts/checkerboard/*.orig
+data/checkerboard/specfem_3src/
+data/checkerboard/specfem_5src/
+data/checkerboard/torchem_20hz/
+
+# Papers kept next to the code for reference (not redistributable)
+/*.pdf
 
 # LaTeX paper source (maintained separately, not tracked in this repo)
 /tex/

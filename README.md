@@ -48,6 +48,46 @@ uv run python scripts/anomaly/fwi_classical.py --run_name my_experiment --n_step
 tensorboard --logdir results/anomaly/summaries/
 ```
 
+### Checkerboard benchmark
+
+`scripts/checkerboard/` holds the scripts of the 3 x 3 checkerboard benchmark (40 Hz data):
+`fwi_classical.py` and `fwi_quantum.py` for one source, and `fwi_classical_shots.py` and
+`fwi_quantum_shots.py` for several sources used in sequence (one wavefield network per source,
+one shared velocity network, one source per iteration). The checkerboard runs of the paper
+were started through the wrapper `variant.py`. It sets the loss weight and the seed and starts
+every run from the same cached training data, so that the seed changes the initial network
+values only.
+
+```bash
+# Once: the first run of a one-source script writes the cached training data
+# results/checkerboard/cache/specfem_data.npz (a short run is enough).
+uv run python scripts/checkerboard/fwi_classical.py --run_name cache --n_steps 200
+
+# Settings of the runs in the paper: PDE loss weight 0.01, start from step 0 with the cached
+# data, reduced-precision (TensorFloat-32) GPU mode off.
+export NVIDIA_TF32_OVERRIDE=0 VARIANT='{"w_pde":0.01}' FRESH=1
+
+# One source, seed 2, 500,000 iterations. MULTI_GPU=1 shards the training points across
+# all visible GPUs (the runs of the paper used two).
+SEED=2 MULTI_GPU=1 QUFWI_SCRIPT=scripts/checkerboard/fwi_classical.py \
+    uv run python scripts/checkerboard/variant.py cls_w001_seed2 500000
+SEED=2 MULTI_GPU=1 QUFWI_SCRIPT=scripts/checkerboard/fwi_quantum.py \
+    uv run python scripts/checkerboard/variant.py hyb_w001_seed2_fp 500000
+
+# Three sources in sequence (depths 0.25, 0.40 and 0.10 km), seed 1,
+# 1,500,000 iterations in total = 500,000 per source.
+S=data/checkerboard/specfem_shots
+export QUFWI_SHOT_DIRS=$S/z250,$S/z100,$S/z400
+SEED=1 QUFWI_SCRIPT=scripts/checkerboard/fwi_classical_shots.py \
+    uv run python scripts/checkerboard/variant.py cls_3shots_eq_w001_seed1 1500000
+SEED=1 MULTI_GPU=1 QUFWI_SCRIPT=scripts/checkerboard/fwi_quantum_shots.py \
+    uv run python scripts/checkerboard/variant.py hyb_3shots_eq_w001_seed1 1500000
+```
+
+The checkerboard data were computed with SPECFEM2D; `scripts/checkerboard/specfem/` holds the
+input files and the scripts that run the simulations (see also
+`data/checkerboard/specfem_shots/README.md`).
+
 ## Results
 
 <p align="center">
@@ -60,6 +100,10 @@ tensorboard --logdir results/anomaly/summaries/
 
 ```
 data/                    SPECFEM synthetic seismic data (inputs, tracked)
+  anomaly/specfem/       anomaly benchmark
+  checkerboard/
+    specfem/             checkerboard benchmark, one source
+    specfem_shots/       checkerboard benchmark, three sources (one simulation per source)
 results/                 all outputs; local except the files listed below
   anomaly/
     summaries/<run>/     TensorBoard events, metrics.npz, figures, physical fields
@@ -72,6 +116,8 @@ results/                 all outputs; local except the files listed below
 scripts/
   anomaly/               FWI training: fwi_classical.py, fwi_quantum.py, variants/,
                          run_local.sh, run_slurm.sh
+  checkerboard/          checkerboard benchmark: one-source and multi-source training scripts,
+                         the run wrapper variant.py, specfem/ (SPECFEM2D inputs and run scripts)
   pennylane/             benchmarks comparing the custom PQC against PennyLane
 src/qufwi/
   paths.py               repository layout: data and results roots
