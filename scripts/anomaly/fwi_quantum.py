@@ -17,6 +17,7 @@ from qufwi.fbpinns.decompositions import RectangularDecompositionND
 from qufwi.fbpinns.networks import HybridQuantumFCN
 from qufwi.fbpinns.constants import Constants
 from qufwi.pqcs.circuit import quantum_circuit
+from qufwi.pqcs.fast import observable_matrix, fast_circuit, use_matrix_form
 from qufwi.fbpinns.trainers import (FBPINNTrainer, get_inputs, FBPINN_model, FBPINN_model_jit,
                                      shard_takess_across_devices, num_take_shards,
                                _common_train_initialisation, tree_map_dicts,
@@ -538,10 +539,16 @@ class AcousticFWIScalarPotential(Problem):
             h = jnp.tanh(h @ w.T + b)
 
         # Quantum circuit applied per-point
-        def _single_point_quantum(h_single):
-            qout = quantum_circuit(
-                h_single, vel_basis, vel_theta, vel_n_qubits, vel_n_quantum_layers)
-            return vel_output_weight * qout + vel_output_bias
+        if use_matrix_form():
+            vel_M = observable_matrix(vel_theta)   # once for all points (exact, see qufwi.pqcs.fast)
+            def _single_point_quantum(h_single):
+                qout = fast_circuit(h_single, vel_basis, vel_M)
+                return vel_output_weight * qout + vel_output_bias
+        else:
+            def _single_point_quantum(h_single):
+                qout = quantum_circuit(
+                    h_single, vel_basis, vel_theta, vel_n_qubits, vel_n_quantum_layers)
+                return vel_output_weight * qout + vel_output_bias
 
         alpha_star_flat = jax.vmap(_single_point_quantum)(h)  # (n,)
         alpha_star = jnp.tanh(alpha_star_flat[:, None])  # (n, 1), range [-1, 1]
@@ -1196,7 +1203,9 @@ class FBPINNTrainerFWI16(FBPINNTrainer):
 # MAIN
 # ============================================================================
 
-def main(resume_total_steps=0, multi_gpu=False, run_name=None, total_steps=None, seed=0):
+def main(resume_total_steps=0, multi_gpu=False, run_name=None, total_steps=None, pde_batch_shape=None, seed=0):
+
+    pde_batch_shape = tuple(pde_batch_shape) if pde_batch_shape else PDE_BATCH_SHAPE
 
     cache_dir = paths.results_path('anomaly', 'cache')
     os.makedirs(cache_dir, exist_ok=True)
@@ -1310,7 +1319,7 @@ def main(resume_total_steps=0, multi_gpu=False, run_name=None, total_steps=None,
         ),
 
         # 5 constraints: PDE, IC1, IC2, Seismo, BC
-        ns=(PDE_BATCH_SHAPE, (n_ic,), (n_ic,), (n_seismo,), (n_bc,)),
+        ns=(pde_batch_shape, (n_ic,), (n_ic,), (n_seismo,), (n_bc,)),
         n_test=N_TEST,
         sampler="sobol",
 
@@ -1341,9 +1350,10 @@ def main(resume_total_steps=0, multi_gpu=False, run_name=None, total_steps=None,
     print(f"  Classical layers: {SUBDOMAIN_LAYER_SIZES}")
     print(f"  Qubits: {N_QUBITS} (state space: 2^{N_QUBITS} = {2**N_QUBITS} dims)")
     print(f"  PQC layers: {N_QUANTUM_LAYERS}")
-    print(f"  PDE batch shape: {PDE_BATCH_SHAPE}")
+    print(f"  PDE collocation points: {'x'.join(map(str, pde_batch_shape))} = {int(np.prod(pde_batch_shape)):,}")
     print(f"  Test grid: {N_TEST}")
     print(f"Learning rate: {LEARNING_RATE}")
+    print("PQC evaluation: " + ("matrix form (qufwi.pqcs.fast)" if use_matrix_form() else "gate-by-gate statevector"))
     print(f"Training steps: {n_steps}")
     print(f"Seed: {seed} (wavefield networks {seed}, velocity network {VEL_SEED + seed}, free-surface draw {BC_SEED + seed})")
     print(f"Run name: {c.run}")
@@ -1375,6 +1385,10 @@ if __name__ == "__main__":
                              f'(default: "{RUN_NAME}", or "{RUN_NAME}_<N>gpu" with --multi_gpu). '
                              'A fresh run clears this directory, so use a new name to keep '
                              'existing results intact; --resume needs the same name as the original run.')
+    parser.add_argument('--pde_points', type=int, nargs=3, default=None, metavar=('NX', 'NZ', 'NT'),
+                        help=f'PDE collocation grid (Sobol batch shape in x, z, t); default '
+                             f'{" ".join(map(str, PDE_BATCH_SHAPE))} = {int(np.prod(PDE_BATCH_SHAPE)):,} points. '
+                             'With --resume it must equal the value of the original run.')
     parser.add_argument('--n_steps', type=int, default=None, metavar='STEPS',
                         help=f'Number of training steps for a fresh run (default: {TRAINING_STEPS}); '
                              'with --resume the step target is the --resume value instead')
@@ -1382,28 +1396,45 @@ if __name__ == "__main__":
                         help='Random seed: wavefield networks use S, the velocity network PRNGKey(42 + S) and the '
                              'free-surface point draw BC_SEED + S. Default 0 reproduces the earlier runs; '
                              'with --resume it must equal the value of the original run.')
+    parser.add_argument('--float32', action='store_true',
+                        help='Train in float32 like the classical FBPINN (default: float64 for the classical '
+                             'layers and derivatives). The PQC simulator runs in complex64 either way.')
+    parser.add_argument('--w_pde', type=float, default=None, metavar='W',
+                        help=f'Weight of the PDE loss term (default: {W_PDE}); with --resume use the value of the original run')
+    parser.add_argument('--w_bc', type=float, default=None, metavar='W',
+                        help=f'Weight of the free-surface loss term (default: {W_BC}); with --resume use the value of the original run')
     args = parser.parse_args()
+    if args.w_pde is not None:
+        W_PDE = args.w_pde   # module-level constants, read by main()
+    if args.w_bc is not None:
+        W_BC = args.w_bc
     if args.n_steps is not None and args.n_steps <= 0:
         parser.error("--n_steps must be a positive integer")
     if args.resume and args.n_steps is not None:
         parser.error("--n_steps only applies to a fresh run; with --resume, the total step target is the --resume value")
+    if args.pde_points is not None and min(args.pde_points) <= 0:
+        parser.error("--pde_points values must be positive integers")
 
-    # Enable 64-bit precision for better quantum circuit accuracy
-    jax.config.update("jax_enable_x64", True)
+    # float64 by default (the earlier runs). The PQC gates and state are complex64 in qufwi.pqcs either way,
+    # so this flag only changes the classical layers, the inputs and the derivatives.
+    if not args.float32:
+        jax.config.update("jax_enable_x64", True)
 
     # Configure memory settings for quantum circuits
     os.environ['XLA_FLAGS'] = '--xla_gpu_enable_command_buffer='
-    os.environ['XLA_PYTHON_CLIENT_MEM_FRACTION'] = '.75'
+    # 75% of each GPU unless XLA_PYTHON_CLIENT_MEM_FRACTION is already set (e.g. larger --pde_points)
+    os.environ.setdefault('XLA_PYTHON_CLIENT_MEM_FRACTION', '.75')
 
     print("\nJAX Configuration:")
     print(f"  Devices: {jax.devices()}")
     print(f"  Default backend: {jax.default_backend()}")
-    print(f"  64-bit precision: Enabled")
-    print(f"  Memory fraction: 75%\n")
+    print(f"  64-bit precision: {'Disabled (--float32)' if args.float32 else 'Enabled'}")
+    print(f"  Memory fraction: {float(os.environ['XLA_PYTHON_CLIENT_MEM_FRACTION']):.0%}\n")
 
     run_name = args.run_name
     if run_name is None and args.multi_gpu:
         run_name = f"{RUN_NAME}_{len(jax.devices())}gpu"
 
     trained_params = main(resume_total_steps=args.resume, multi_gpu=args.multi_gpu,
-                          run_name=run_name, total_steps=args.n_steps, seed=args.seed)
+                          run_name=run_name, total_steps=args.n_steps, pde_batch_shape=args.pde_points,
+                          seed=args.seed)

@@ -1,9 +1,5 @@
 
 import os
-
-# Ensure working directory is scripts/ for relative result paths
-SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.chdir(SCRIPTS_DIR)
 import time
 import pickle
 import glob as glob_mod
@@ -21,10 +17,12 @@ from qufwi.fbpinns.decompositions import RectangularDecompositionND
 from qufwi.fbpinns.networks import FCN
 from qufwi.fbpinns.constants import Constants
 from qufwi.fbpinns.trainers import (FBPINNTrainer, get_inputs, FBPINN_model, FBPINN_model_jit,
+                                     shard_takess_across_devices, num_take_shards,
                                _common_train_initialisation, tree_map_dicts,
                                FBPINN_update, partition)
 from qufwi.fbpinns.util.logger import logger
 from qufwi.fbpinns.util.jax_util import total_size, flops_cost_analysis
+from qufwi import paths
 from tensorboardX import SummaryWriter
 
 
@@ -75,7 +73,7 @@ zl_s = 0.06 - n_absz * dz_grid  # z location of last seismometer at depth
 u_scl = 1 / 3640
 
 # Velocity parameters
-INIT_VEL_PATH = os.path.join(SCRIPTS_DIR, "initial_velocity.npy")
+INIT_VEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "initial_velocity.npy")
 if os.path.exists(INIT_VEL_PATH):
     VEL_BACKGROUND = float(np.load(INIT_VEL_PATH))
     print(f"Loaded initial velocity = {VEL_BACKGROUND} km/s from {INIT_VEL_PATH}")
@@ -120,6 +118,8 @@ TRAINING_STEPS = 500000
 # BC sampling
 BC_XN = 100
 BC_TN = 50
+BC_SEED = 0   # fixed draw of the free-surface points, see load_specfem_data()
+VEL_SEED = 42  # PRNGKey of the velocity network initialisation
 
 # Collocation points per dimension for PDE constraint
 PDE_BATCH_SHAPE = (40, 40, 25)
@@ -130,15 +130,12 @@ SAVE_PLOTS = True
 RUN_NAME = os.path.splitext(os.path.basename(__file__))[0]
 
 # Data directory
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(SCRIPTS_DIR)),
-                        "data", "anomaly", "specfem")
+DATA_DIR = paths.data_path("anomaly", "specfem")
 
 
-# ============================================================================
-# DATA LOADING
-# ============================================================================
 
-def load_specfem_data(data_dir=None):
+
+def load_specfem_data(data_dir=None, bc_seed=BC_SEED):
     """Load and preprocess SPECFEM data following rasht-behesht exactly.
 
     Returns dict with keys:
@@ -252,8 +249,12 @@ def load_specfem_data(data_dir=None):
              t_spec_sub), axis=1)
 
     # --- BC points (free stress at top surface z'=az/Lz) ---
-    x_vec = np.random.rand(BC_XN, 1) * ax / Lx
-    t_vec = np.random.rand(BC_TN, 1) * (t_m - t_st)
+    # Drawn with a fixed seed so that fresh runs (which re-preprocess the data)
+    # train on the same boundary sample. Until 2026-10-30 this used the unseeded
+    # global RNG, so every fresh run had a different boundary sample.
+    bc_rng = np.random.default_rng(bc_seed)
+    x_vec = bc_rng.random((BC_XN, 1)) * ax / Lx
+    t_vec = bc_rng.random((BC_TN, 1)) * (t_m - t_st)
     xxb, ttb = np.meshgrid(x_vec.ravel(), t_vec.ravel())
     X_BC_t = np.concatenate((xxb.reshape((-1, 1)),
                               az / Lz * np.ones((xxb.reshape((-1, 1)).shape[0], 1)),
@@ -303,9 +304,10 @@ class AcousticFWIScalarPotential(Problem):
         U_specx=None, U_specz=None,
         xx_eval=None, zz_eval=None,
         w_pde=0.1, w_ic1=1.0, w_ic2=1.0, w_seismo=1.0, w_bc=0.1,
+        vel_seed=42,
     ):
         # Initialize velocity network weights (uniform, matching quantum script)
-        key = jax.random.PRNGKey(42)
+        key = jax.random.PRNGKey(vel_seed)
         key, classical_key, _, _, _ = jax.random.split(key, 5)
         vel_layers = []
         keys = jax.random.split(classical_key, len(vel_layer_sizes) - 1)
@@ -812,6 +814,10 @@ class FBPINNTrainerFWI16(FBPINNTrainer):
                         constraint_offsets_global, decomposition, problem,
                     )
 
+                # shard the training points across multiple GPUs if enabled
+                if getattr(c, "multi_gpu", False):
+                    takess = shard_takess_across_devices(takess)
+
                 startc = time.time()
                 logger.info(f"[i: {gi}/{c.n_steps}] Compiling update step..")
                 static_params_dynamic, static_params_static = partition(static_params)
@@ -821,7 +827,8 @@ class FBPINNTrainerFWI16(FBPINNTrainer):
                     takess, constraints, model_fns, jmapss, loss_fn,
                 ).compile()
                 logger.info(f"[i: {gi}/{c.n_steps}] Compiling done ({time.time() - startc:.2f} s)")
-                p, f = total_size(active_params["network"]), flops_cost_analysis(update.cost_analysis())
+                # note: cost_analysis() of an SPMD-partitioned executable is per device
+                p, f = total_size(active_params["network"]), flops_cost_analysis(update.cost_analysis()) * num_take_shards(takess)
 
             lossval, self._loss_components, active_opt_states, active_params = update(
                 active_opt_states, active_params, fixed_params, static_params_dynamic,
@@ -1135,11 +1142,14 @@ class FBPINNTrainerFWI16(FBPINNTrainer):
 # MAIN
 # ============================================================================
 
-def main(resume_total_steps=0):
+def main(resume_total_steps=0, multi_gpu=False, run_name=None, total_steps=None, pde_batch_shape=None, seed=0):
 
-    cache_dir = os.path.join(os.path.dirname(os.path.dirname(SCRIPTS_DIR)), 'results', 'anomaly', 'cache')
+    pde_batch_shape = tuple(pde_batch_shape) if pde_batch_shape else PDE_BATCH_SHAPE
+
+    cache_dir = paths.results_path('anomaly', 'cache')
     os.makedirs(cache_dir, exist_ok=True)
-    cache_file = os.path.join(cache_dir, 'specfem_data.npz')
+    # each seed has its own boundary-point draw, so it gets its own cache (read back on --resume)
+    cache_file = os.path.join(cache_dir, 'specfem_data.npz' if seed == 0 else f'specfem_data_seed{seed}.npz')
 
     if resume_total_steps > 0:
         print("=" * 60)
@@ -1154,12 +1164,12 @@ def main(resume_total_steps=0):
         print("Step 1: Loading SPECFEM data from rasht-behesht_etal_2021/event1/")
         print("=" * 60)
 
-        data = load_specfem_data()
+        data = load_specfem_data(bc_seed=BC_SEED + seed)
 
         # Save preprocessed data for fast re-loading
         np.savez(cache_file, **data)
         print(f"Saved preprocessed data to {cache_file}")
-        n_steps = TRAINING_STEPS
+        n_steps = total_steps if total_steps else TRAINING_STEPS
 
     # Print data summary
     n_ic = data["X_init1"].shape[0]
@@ -1183,7 +1193,8 @@ def main(resume_total_steps=0):
     xmax = np.array([ax / Lx, az / Lz, t_m - t_st])
 
     c = Constants(
-        run=RUN_NAME,
+        run=run_name if run_name else RUN_NAME,
+        seed=seed,
 
         domain=RectangularDomainND,
         domain_init_kwargs=dict(
@@ -1196,6 +1207,7 @@ def main(resume_total_steps=0):
             Lx=Lx, Lz=Lz,
             vel_background=VEL_BACKGROUND,
             vel_amplitude=VEL_AMPLITUDE,
+            vel_seed=VEL_SEED + seed,
             vel_layer_sizes=VEL_LAYER_SIZES,
             vel_box=VEL_BOX,
             mask_steepness=MASK_STEEPNESS,
@@ -1241,7 +1253,7 @@ def main(resume_total_steps=0):
         ),
 
         # 5 constraints: PDE, IC1, IC2, Seismo, BC
-        ns=(PDE_BATCH_SHAPE, (n_ic,), (n_ic,), (n_seismo,), (n_bc,)),
+        ns=(pde_batch_shape, (n_ic,), (n_ic,), (n_seismo,), (n_bc,)),
         n_test=N_TEST,
         sampler="sobol",
 
@@ -1254,7 +1266,9 @@ def main(resume_total_steps=0):
 
         show_figures=SHOW_PLOTS,
         save_figures=SAVE_PLOTS,
+        multi_gpu=multi_gpu,
     )
+
 
     print(f"\nVelocity network: {VEL_LAYER_SIZES}")
     print(f"Velocity: alpha = {VEL_BACKGROUND} + {VEL_AMPLITUDE}*tanh(NN)*mask")
@@ -1268,6 +1282,11 @@ def main(resume_total_steps=0):
     print(f"Per-subdomain network: {SUBDOMAIN_LAYER_SIZES}")
     print(f"Learning rate: {LEARNING_RATE}")
     print(f"Training steps: {n_steps}")
+    print(f"Seed: {seed} (wavefield networks {seed}, velocity network {VEL_SEED + seed}, free-surface draw {BC_SEED + seed})")
+    print(f"PDE collocation points: {'x'.join(map(str, pde_batch_shape))} = {int(np.prod(pde_batch_shape)):,}")
+    print(f"Run name: {c.run}")
+    print(f"Results: {c.summary_out_dir}")
+    print(f"Devices: {jax.devices()} (multi_gpu={multi_gpu})")
 
     # Train
     print("\n" + "=" * 60)
@@ -1285,6 +1304,37 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Rasht-Behesht FWI on FBPINNs")
     parser.add_argument('--resume', type=int, default=0, metavar='TOTAL_STEPS',
                         help='Resume from last checkpoint, train to TOTAL_STEPS')
+    parser.add_argument('--multi_gpu', action='store_true',
+                        help='Shard the training points across all visible GPUs '
+                             '(select GPUs with CUDA_VISIBLE_DEVICES)')
+    parser.add_argument('--run_name', type=str, default=None, metavar='NAME',
+                        help=f'Results directory name under results/anomaly/{{summaries,models}}/ '
+                             f'(default: "{RUN_NAME}", or "{RUN_NAME}_<N>gpu" with --multi_gpu). '
+                             'A fresh run clears this directory, so use a new name to keep '
+                             'existing results intact; --resume needs the same name as the original run.')
+    parser.add_argument('--pde_points', type=int, nargs=3, default=None, metavar=('NX', 'NZ', 'NT'),
+                        help=f'PDE collocation grid (Sobol batch shape in x, z, t); default '
+                             f'{" ".join(map(str, PDE_BATCH_SHAPE))} = {int(np.prod(PDE_BATCH_SHAPE)):,} points. '
+                             'With --resume it must equal the value of the original run.')
+    parser.add_argument('--n_steps', type=int, default=None, metavar='STEPS',
+                        help=f'Number of training steps for a fresh run (default: {TRAINING_STEPS}); '
+                             'with --resume the step target is the --resume value instead')
+    parser.add_argument('--seed', type=int, default=0, metavar='S',
+                        help='Random seed: wavefield networks use S, the velocity network PRNGKey(42 + S) and the '
+                             'free-surface point draw BC_SEED + S. Default 0 reproduces the earlier runs; '
+                             'with --resume it must equal the value of the original run.')
     args = parser.parse_args()
+    if args.n_steps is not None and args.n_steps <= 0:
+        parser.error("--n_steps must be a positive integer")
+    if args.resume and args.n_steps is not None:
+        parser.error("--n_steps only applies to a fresh run; with --resume, the total step target is the --resume value")
+    if args.pde_points is not None and min(args.pde_points) <= 0:
+        parser.error("--pde_points values must be positive integers")
 
-    trained_params = main(resume_total_steps=args.resume)
+    run_name = args.run_name
+    if run_name is None and args.multi_gpu:
+        run_name = f"{RUN_NAME}_{len(jax.devices())}gpu"
+
+    trained_params = main(resume_total_steps=args.resume, multi_gpu=args.multi_gpu,
+                          run_name=run_name, total_steps=args.n_steps, pde_batch_shape=args.pde_points,
+                          seed=args.seed)

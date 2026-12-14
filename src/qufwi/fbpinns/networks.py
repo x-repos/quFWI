@@ -8,9 +8,10 @@ This module is used by constants.py (and subsequently trainers.py)
 """
 
 import jax.numpy as jnp
-from jax import random
+from jax import random, vmap
 
 from qufwi.pqcs.circuit import quantum_circuit
+from qufwi.pqcs.fast import observable_matrix, product_state, use_matrix_form
 
 
 class Network:
@@ -212,8 +213,13 @@ class HybridQuantumFCN(Network):
             x = jnp.tanh(x)
 
         # Forward through quantum circuit
-        quantum_output = quantum_circuit(
-            x, basis, theta, n_qubits, n_quantum_layers)
+        if "pqc_M" in trainable_params:
+            # exact evaluation through the precomputed observable matrix (see qufwi.pqcs.fast)
+            p = product_state(basis * x)
+            quantum_output = p @ (trainable_params["pqc_M"] @ p)
+        else:
+            quantum_output = quantum_circuit(
+                x, basis, theta, n_qubits, n_quantum_layers)
 
         # Apply output layer: w * quantum_output + b
         # This allows the network to learn appropriate scaling/shifting
@@ -221,6 +227,19 @@ class HybridQuantumFCN(Network):
 
         # Return as array for consistency with other networks
         return jnp.array([final_output])
+
+
+def _hybrid_precompute(all_params):
+    "Add the per-subdomain observable matrices M(theta); called once per model evaluation, before the per-pair gather"
+    sub = dict(all_params["trainable"]["network"]["subdomain"])
+    sub["pqc_M"] = vmap(observable_matrix)(sub["theta"])
+    net = dict(all_params["trainable"]["network"]); net["subdomain"] = sub
+    tr = dict(all_params["trainable"]); tr["network"] = net
+    out = dict(all_params); out["trainable"] = tr
+    return out
+
+if use_matrix_form():
+    HybridQuantumFCN.network_fn.precompute = _hybrid_precompute
 
 
 def norm(mu, sd, x):

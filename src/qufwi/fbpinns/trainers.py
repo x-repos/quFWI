@@ -129,6 +129,11 @@ def FBPINN_model(all_params, x_batch, takes, model_fns, verbose=True):
     norm_fn, network_fn, unnorm_fn, window_fn, constraining_fn = model_fns
     m_take, n_take, p_take, np_take, npou = takes
 
+    # quantities that depend only on the parameters of each subdomain network (not on the points)
+    precompute = getattr(network_fn, "precompute", None)
+    if precompute is not None:
+        all_params = precompute(all_params)
+
     # take x_batch
     x_take = x_batch[n_take]# (s, xd)
     log_ = logger.info if verbose else logger.debug

@@ -1323,7 +1323,12 @@ if __name__ == "__main__":
                         help='Random seed: wavefield networks use S, the velocity network PRNGKey(42 + S) and the '
                              'free-surface point draw BC_SEED + S. Default 0 reproduces the earlier runs; '
                              'with --resume it must equal the value of the original run.')
+    parser.add_argument('--float64', action='store_true',
+                        help='Train in float64 (jax_enable_x64), as the hybrid does by default. Default: float32.')
     args = parser.parse_args()
+    if args.float64:
+        jax.config.update("jax_enable_x64", True)
+    print(f"Precision: {'float64 (--float64)' if args.float64 else 'float32 (default)'}")
     if args.n_steps is not None and args.n_steps <= 0:
         parser.error("--n_steps must be a positive integer")
     if args.resume and args.n_steps is not None:
